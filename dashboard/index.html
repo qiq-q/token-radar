@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Token Launch Radar</h1>
+  <p id="meta">Loading board…</p>
+  <p class="model">Implied value = TVL × category multiple (Perps/Prediction 0.45, Derivatives 0.40,
+  DEX 0.35, Lending/Yield 0.25, else 0.30) × growth (7d change clamped −50…100, weight 0.6)
+  × maturity (0.65–1.0 by age) × reach (+2% per extra chain, max +8%).
+  A protocol here records no token in the snapshot; that is not proof it has none.</p>
+</header>
+<section class="controls">
+  <input id="q" type="search" placeholder="Search name or slug" aria-label="Search">
+  <select id="cat" aria-label="Category"><option value="">All categories</option></select>
+  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
+  <label><input id="watchOnly" type="checkbox"> Watchlist only</label>
+  <span id="count"></span>
+</section>
+<main>
+  <table>
+    <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th>TVL</th><th>7d</th><th>Implied value</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <aside id="detail"><p>Select a protocol to see its farm plan.</p></aside>
+</main>
+<section>
+  <h2>Live tokens (market value, not ranked)</h2>
+  <ul id="live"></ul>
+</section>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
