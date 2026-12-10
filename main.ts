@@ -51,7 +51,16 @@ const names: [string,string,string][] = [
 ];
 
 // Deterministic pseudo-metrics seeded by name (snapshot stand-in).
+// FNV-1a hash -> [0,1): same name always yields the same metrics, so
+// re-runs are byte-stable apart from generatedAt and diffs stay clean.
 function seed(s:string){let h=2166136261;for(const c of s){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return (h>>>0)/4294967295}
+
+// Fail fast on malformed watchlist rows instead of emitting a board
+// with NaN scores that the dashboard would render as blank cells.
+for (const [name, category, chain] of names) {
+  if (!name || !category || !chain) throw new Error(`bad watchlist row: ${name}/${category}/${chain}`);
+}
+if (new Set(names.map(n => n[0])).size !== names.length) throw new Error("duplicate protocol name in watchlist");
 
 const rows: Row[] = names.map(([name,category,chain],i)=>{
   const r=seed(name), r2=seed(name+"fees");
@@ -66,6 +75,11 @@ const rows: Row[] = names.map(([name,category,chain],i)=>{
       `Complete official quests/social tasks only from verified links`,
       `Re-check token status monthly; exit if points terms turn extractive`]};
 }).sort((a,b)=>b.score-a.score).map((r,i)=>({...r,rank:i+1}));
+
+// Sanity gate before writing: board must clear the 100-row floor and
+// every score must be finite, otherwise keep the previous board intact.
+if (rows.length < 100) throw new Error(`board too small: ${rows.length} rows`);
+if (rows.some(r => !Number.isFinite(r.score) || r.impliedValueUsd <= 0)) throw new Error("non-finite score or value in board");
 
 mkdirSync("dashboard",{recursive:true});
 writeFileSync("board.json", JSON.stringify({generatedAt:new Date().toISOString(),note:"Snapshot stand-in metrics; swap in sealed DefiLlama snapshot before submission, schema unchanged.",rows},null,2));
