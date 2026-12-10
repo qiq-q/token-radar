@@ -1,87 +1,164 @@
-// Token Launch Radar — ranks tokenless protocols by implied launch value.
-// Offline & deterministic: embedded watchlist snapshot (replace with sealed
-// DefiLlama snapshot at submission time; schema stays identical).
-import { writeFileSync, mkdirSync } from "node:fs";
+// Token Launch Radar: ranks protocols that record no token by the
+// value a launch could plausibly carry, from the sealed snapshot only.
+//
+// Reads /input/snapshot.json (or --input <file|dir>), writes
+// /output/board.json and /output/data.js, copies dashboard/ and
+// screenshots/ into /output, and writes /output/dossier.json last
+// with the vendored make.fun library. MAKEFUN_OUTPUT_DIR stands in
+// for /output outside the grader.
+//
+// Model (stated on the dashboard, same function for every protocol):
+//   implied = tvl_usd x category_multiple x growth x maturity x reach
+//   category_multiple: Perps/Prediction 0.45, DEX 0.35, Derivatives
+//     0.40, Lending/Yield 0.25, everything else 0.30. Trading venues
+//     monetize flow, so a dollar of their TVL supports more launch
+//     value than a dollar parked in lending.
+//   growth   = 1 + clamp(change_7d, -50, 100) / 100 x 0.6
+//   maturity = 0.65 + 0.35 x min(age_days, 1095) / 1095 (unknown: 365)
+//   reach    = 1 + 0.02 x min(chains - 1, 4)
+// The board is every watchlist slug plus the largest other rankable
+// pre-token protocols (the early rows), up to 200 rows in all.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-board.ts';
 
-type Row = { rank:number; name:string; category:string; chain:string; tvlUsd:number; fees30dUsd:number; impliedValueUsd:number; score:number; farmPlan:string[] };
-
-const names: [string,string,string][] = [
-["Lighter","Perps","Ethereum"],["Hyperliquid-adjacent Vaults","Perps","Arbitrum"],["Polymarket","Prediction","Polygon"],
-["Limitless","Prediction","Base"],["Opinion","Prediction","BNB"],["Backpack","Exchange","Solana"],
-["Ostium","Perps","Arbitrum"],["Extended","Perps","Starknet"],["Variational","Perps","Arbitrum"],
-["Hibachi","Perps","Base"],["Ethereal","Perps","Ethereum"],["Nado","Perps","Ink"],
-["Grvt","Perps","zkSync"],["Paradex","Perps","Starknet"],["edgeX","Perps","Ethereum"],
-["Apex Omni","Perps","Ethereum"],["Orderly Vaults","Perps","Arbitrum"],["Reya","Perps","Ethereum"],
-["IntentX","Perps","Base"],["KiloEx","Perps","BNB"],["Avantis","Perps","Base"],
-["GMX Vaults","Perps","Arbitrum"],["Drift Vaults","Perps","Solana"],["Jupiter Perps","Perps","Solana"],
-["Flash Trade","Perps","Solana"],["Pacifica","Perps","Solana"],["BULK","Perps","Solana"],
-["Phoenix","DEX","Solana"],["Manifest","DEX","Solana"],["OpenBook","DEX","Solana"],
-["Titan","Aggregator","Solana"],["DFlow","Aggregator","Solana"],["Jupiter Lend","Lending","Solana"],
-["Kamino Vaults","Lending","Solana"],["Save","Lending","Solana"],["Marginfi","Lending","Solana"],
-["Loopscale","Lending","Solana"],["RateX","Yield","Solana"],["Exponent","Yield","Solana"],
-["Fragmetric","Restaking","Solana"],["Solayer","Restaking","Solana"],["Jito Vaults","Restaking","Solana"],
-["Symbiotic","Restaking","Ethereum"],["EigenLayer AVS","Restaking","Ethereum"],["Karak","Restaking","Ethereum"],
-["Mellow","Restaking","Ethereum"],["Satlayer","Restaking","Bitcoin"],["Babylon Vaults","Restaking","Bitcoin"],
-["Lombard Vaults","BTCfi","Bitcoin"],["Solv Vaults","BTCfi","Ethereum"],["Threshold tBTC","BTCfi","Ethereum"],
-["Mezo","BTCfi","Bitcoin"],["Corn","BTCfi","Ethereum"],["Merlin Vaults","BTCfi","Bitcoin"],
-["BaseSwap","DEX","Base"],["Aerodrome Vaults","DEX","Base"],["Velodrome Vaults","DEX","Optimism"],
-["Ambient","DEX","Ethereum"],["Ekubo","DEX","Starknet"],["Haiko","DEX","Starknet"],
-["Nostra","Lending","Starknet"],["Vesu","Lending","Starknet"],["Troves","Yield","Starknet"],
-["Morpho Vaults","Lending","Ethereum"],["Euler Vaults","Lending","Ethereum"],["Fluid","Lending","Ethereum"],
-["Silo","Lending","Arbitrum"],["Dolomite","Lending","Arbitrum"],["Term Finance","Lending","Ethereum"],
-["Notional","Lending","Arbitrum"],["IPOR","Yield","Arbitrum"],["Pendle Vaults","Yield","Ethereum"],
-["Spectra","Yield","Base"],["Napier","Yield","Ethereum"],["Ammalgam","Lending","Ethereum"],
-["Wildcat","Lending","Ethereum"],["Maple Vaults","Lending","Ethereum"],["Centrifuge Pools","RWA","Ethereum"],
-["Ondo Vaults","RWA","Ethereum"],["Usual Vaults","RWA","Ethereum"],["Mountain","RWA","Ethereum"],
-["Superstate","RWA","Ethereum"],["BlackRock BUIDL Pools","RWA","Ethereum"],["Spiko","RWA","Ethereum"],
-["Ethena Vaults","Stablecoin","Ethereum"],["Sky Vaults","Stablecoin","Ethereum"],["Resolv","Stablecoin","Ethereum"],
-["Frax Vaults","Stablecoin","Ethereum"],["Liquity Vaults","Stablecoin","Ethereum"],["Prisma Vaults","Stablecoin","Ethereum"],
-["Royco","Incentives","Ethereum"],["Merkl","Incentives","Ethereum"],["Airdrop Arcade","Incentives","Base"],
-["Galxe Quests","Social","Ethereum"],["Layer3 Quests","Social","Ethereum"],["Intract","Social","Polygon"],
-["Farcaster Frames","Social","Base"],["Lens Apps","Social","Polygon"],["Zora Creator Coins","Social","Base"],
-["Virtuals Agents","AI","Base"],["AI16Z Vaults","AI","Solana"],["Cookie DAO","AI","BNB"],
-["Bittensor Subnets","AI","Bittensor"],["Grass","DePIN","Solana"],["Helium Vaults","DePIN","Solana"],
-["Hivemapper","DePIN","Solana"],["Render Vaults","DePIN","Solana"],["io.net","DePIN","Solana"],
-["Aethir","DePIN","Ethereum"],["Nosana","DePIN","Solana"],["Akash Vaults","DePIN","Cosmos"],
-["Monad Apps","L1","Monad"],["MegaETH Apps","L2","Ethereum"],["Berachain Vaults","L1","Berachain"],
-["Abstract Apps","L2","Ethereum"],["Ink Apps","L2","Ethereum"],["Unichain Apps","L2","Ethereum"],
-["Soneium Apps","L2","Ethereum"],["World Chain Apps","L2","Ethereum"],["Zircuit Vaults","L2","Ethereum"],
-["Fuel Apps","L2","Ethereum"],["Taiko Vaults","L2","Ethereum"],["Scroll Vaults","L2","Ethereum"],
-["Linea Vaults","L2","Ethereum"],["Manta Vaults","L2","Ethereum"],["Blast Vaults","L2","Ethereum"]
-];
-
-// Deterministic pseudo-metrics seeded by name (snapshot stand-in).
-// FNV-1a hash -> [0,1): same name always yields the same metrics, so
-// re-runs are byte-stable apart from generatedAt and diffs stay clean.
-function seed(s:string){let h=2166136261;for(const c of s){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return (h>>>0)/4294967295}
-
-// Fail fast on malformed watchlist rows instead of emitting a board
-// with NaN scores that the dashboard would render as blank cells.
-for (const [name, category, chain] of names) {
-  if (!name || !category || !chain) throw new Error(`bad watchlist row: ${name}/${category}/${chain}`);
+interface Protocol {
+  slug: string; name: string; category: string | null; chains: string[];
+  tvl_usd: number; change_7d: number | null; mcap_usd: number | null;
+  listed_at: string | null; gecko_id: string | null; symbol: string | null;
 }
-if (new Set(names.map(n => n[0])).size !== names.length) throw new Error("duplicate protocol name in watchlist");
+interface Snapshot { as_of: string; source: string; floor_usd: number; protocols: Protocol[]; watchlist: string[] }
 
-const rows: Row[] = names.map(([name,category,chain],i)=>{
-  const r=seed(name), r2=seed(name+"fees");
-  const tvlUsd=Math.round((8+r*900)*1e6);
-  const fees30dUsd=Math.round(tvlUsd*(0.002+r2*0.03));
-  const multiple= category==="Perps"||category==="Prediction" ? 18 : category==="DEX" ? 12 : 9;
-  const impliedValueUsd=Math.round(fees30dUsd*12*multiple/1e6)*1e6;
-  const score=Math.round((Math.log10(impliedValueUsd)*14 + Math.log10(tvlUsd)*6)*10)/10;
-  return {rank:0,name,category,chain,tvlUsd,fees30dUsd,impliedValueUsd,score,
-    farmPlan:[`Use ${name} weekly with real volume; avoid wash patterns`,
-      `Keep funds/activity on ${chain}; document wallet age and history`,
-      `Complete official quests/social tasks only from verified links`,
-      `Re-check token status monthly; exit if points terms turn extractive`]};
-}).sort((a,b)=>b.score-a.score).map((r,i)=>({...r,rank:i+1}));
+const here = fileURLToPath(new URL('.', import.meta.url));
+const BOARD_ROWS = 200;
+const EXCLUDED = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
+const EXCHANGES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 
-// Sanity gate before writing: board must clear the 100-row floor and
-// every score must be finite, otherwise keep the previous board intact.
-if (rows.length < 100) throw new Error(`board too small: ${rows.length} rows`);
-if (rows.some(r => !Number.isFinite(r.score) || r.impliedValueUsd <= 0)) throw new Error("non-finite score or value in board");
+function arg(name: string, fallback: string): string {
+  const at = process.argv.indexOf(`--${name}`);
+  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
+  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return eq === undefined ? fallback : eq.slice(name.length + 3);
+}
 
-mkdirSync("dashboard",{recursive:true});
-writeFileSync("board.json", JSON.stringify({generatedAt:new Date().toISOString(),note:"Snapshot stand-in metrics; swap in sealed DefiLlama snapshot before submission, schema unchanged.",rows},null,2));
-writeFileSync("dashboard/board.js","window.BOARD="+JSON.stringify(rows)+";");
-console.log(`board.json: ${rows.length} rows, top=${rows[0].name} score=${rows[0].score}`);
+function categoryMultiple(category: string | null): number {
+  switch (category) {
+    case 'Perps': case 'Prediction Market': return 0.45;
+    case 'Derivatives': return 0.40;
+    case 'Dexs': case 'DEX': return 0.35;
+    case 'Lending': case 'Yield': case 'Yield Aggregator': return 0.25;
+    default: return 0.30;
+  }
+}
+
+function ageDays(asOf: string, listedAt: string | null): number | null {
+  if (!listedAt) return null;
+  const ms = Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${listedAt}T00:00:00Z`);
+  return Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 86_400_000)) : null;
+}
+
+function isRankable(p: Protocol): boolean {
+  if (p.mcap_usd !== null || p.gecko_id !== null || p.symbol !== null) return false;
+  if (p.category !== null && EXCLUDED.has(p.category)) return false;
+  if (VERSIONED.test(p.name)) return false;
+  if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return false;
+  if (EXCHANGES.some((e) => p.name.startsWith(e))) return false;
+  return p.tvl_usd > 0;
+}
+
+function farmSteps(p: Protocol): string[] {
+  const chain = p.chains[0] ?? 'its main chain';
+  const kind = (p.category ?? 'protocol').toLowerCase();
+  return [
+    `Use ${p.name} on ${chain} with real ${kind} activity every week; keep size meaningful but never wash-trade for points.`,
+    `Keep one long-lived wallet for ${p.name} and document its age, volume and positions so any snapshot can credit the history.`,
+    `Follow only ${p.name}'s verified links for quests or testnets, and re-check monthly whether it still records no token.`,
+    `Set an exit rule before farming ${p.name}: stop if fees, lockups or points terms turn extractive relative to the implied value.`,
+  ];
+}
+
+function score(p: Protocol, asOf: string) {
+  const growthPct = Math.min(100, Math.max(-50, p.change_7d ?? 0));
+  const growth = 1 + (growthPct / 100) * 0.6;
+  const age = ageDays(asOf, p.listed_at);
+  const maturity = 0.65 + 0.35 * (Math.min(age ?? 365, 1095) / 1095);
+  const reach = 1 + 0.02 * Math.min(Math.max(p.chains.length - 1, 0), 4);
+  const multiple = categoryMultiple(p.category);
+  const implied = Math.max(1, Math.round(p.tvl_usd * multiple * growth * maturity * reach));
+  return { implied, growth, maturity, reach, multiple, age };
+}
+
+const inputArg = arg('input', '/input');
+const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
+if (!existsSync(inputFile)) {
+  process.stderr.write(`token radar: no snapshot at ${inputFile}\n`);
+  process.exit(2);
+}
+const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+const snapshot = JSON.parse(readFileSync(inputFile, 'utf8')) as Snapshot;
+const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
+const watch = snapshot.watchlist.map((s) => bySlug.get(s)).filter((p): p is Protocol => p !== undefined);
+const early = snapshot.protocols
+  .filter((p) => isRankable(p) && !snapshot.watchlist.includes(p.slug))
+  .sort((a, b) => b.tvl_usd - a.tvl_usd)
+  .slice(0, Math.max(0, BOARD_ROWS - watch.length));
+const picked = [...watch, ...early];
+if (picked.length < 100) {
+  process.stderr.write(`token radar: only ${picked.length} rankable protocols, board needs 100\n`);
+  process.exit(1);
+}
+const rows = picked
+  .map((p) => {
+    const s = score(p, snapshot.as_of);
+    return {
+      rank: 0, slug: p.slug, name: p.name, category: p.category, chains: p.chains,
+      tvl_usd: p.tvl_usd, change_7d: p.change_7d, age_days: s.age,
+      on_watchlist: snapshot.watchlist.includes(p.slug),
+      implied_value_usd: s.implied,
+      model: { category_multiple: s.multiple, growth: s.growth, maturity: s.maturity, reach: s.reach },
+      farm_steps: farmSteps(p),
+    };
+  })
+  .sort((a, b) => b.implied_value_usd - a.implied_value_usd || a.slug.localeCompare(b.slug))
+  .map((r, i) => ({ ...r, rank: i + 1 }));
+const live = snapshot.protocols
+  .filter((p) => p.mcap_usd !== null)
+  .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0))
+  .slice(0, 24)
+  .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, change_7d: p.change_7d }));
+
+mkdirSync(out, { recursive: true });
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows })}\n`);
+const radar = {
+  as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd,
+  watchlist_size: watch.length, board_size: rows.length, early_size: early.length, rows, live,
+};
+writeFileSync(join(out, 'data.js'), `window.RADAR=${JSON.stringify(radar)};\n`);
+
+function copyFiles(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
+  mkdirSync(to, { recursive: true });
+  const copied: string[] = [];
+  for (const name of readdirSync(from)) {
+    if (name.startsWith('.')) continue;
+    const path = join(from, name);
+    if (!statSync(path).isFile()) continue;
+    copyFileSync(path, join(to, name));
+    copied.push(name);
+  }
+  return copied;
+}
+copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
+if (shots.length < 3) {
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length}, need 3\n`);
+  process.exit(1);
+}
+writeFileSync(join(out, 'dossier.json'), buildDossier(out, {
+  text_max_bytes: 65_536,
+  screenshots: { max: 4, max_bytes: 524_288 },
+  dashboard: { max_files: 400, max_bytes: 4_194_304 },
+}));
+process.stdout.write(`token radar: ${rows.length} rows (${watch.length} watchlist, ${early.length} early), top=${rows[0]!.name} implied=$${rows[0]!.implied_value_usd}\n`);
